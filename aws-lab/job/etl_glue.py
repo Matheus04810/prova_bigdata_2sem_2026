@@ -307,4 +307,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    codigo = main()
+    if codigo:  # o Glue trata qualquer SystemExit, até o de código 0, como falha
+        raise SystemExit(codigo)
