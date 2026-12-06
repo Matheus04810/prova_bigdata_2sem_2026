@@ -30,3 +30,9 @@ credentials
 *.key
 
 .DS_Store
+
+# --- Projeto ---
+.pytest_cache/
+.hypothesis/
+saida/
+aws-lab/data/
