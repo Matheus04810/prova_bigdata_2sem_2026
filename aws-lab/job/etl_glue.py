@@ -256,7 +256,10 @@ def processar(spark: SparkSession, raw: str, silver: str, gold: str, quarentena:
         fato.write.mode("overwrite").parquet(f"{gold}/fato_eventos_plano")
         fato.write.mode("overwrite").partitionBy("event_type").parquet(f"{gold}/fato_eventos_particionado")
 
-    q = spark.read.parquet(quarentena)
+    esquema_q = StructType(
+        [StructField("motivo", StringType()), StructField("registro", StringType()), StructField("origem", StringType())]
+    )
+    q = spark.read.schema(esquema_q).parquet(quarentena)  # pasta pode estar vazia (raw sem defeitos)
     resumo = {
         "events_silver": ev_s.count(),
         "products_silver": prod_s.count(),

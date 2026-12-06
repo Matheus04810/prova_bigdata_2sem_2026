@@ -60,8 +60,13 @@ def main() -> int:
         conferir("gold/fato plano", len(pd.read_parquet(fato)), len(eventos))
         conferir("gold/fato particionado", len(pd.read_parquet(a.saida / "gold/fato_eventos_particionado")), len(eventos))
 
-    q = pd.read_parquet(a.saida / "quarentena")
-    obtido = {f"{o}:{m}": int(n) for (o, m), n in q.groupby(["origem", "motivo"]).size().items()}
+    try:
+        q = pd.read_parquet(a.saida / "quarentena")
+    except Exception:  # pasta sem arquivos: nada foi rejeitado
+        q = pd.DataFrame({"origem": [], "motivo": []})
+    if "origem" not in q.columns:  # arquivo vazio, sem a coluna de partição
+        q = pd.DataFrame({"origem": [], "motivo": []})
+    obtido = {f"{o}:{m}": int(n) for (o, m), n in q.groupby(["origem", "motivo"], observed=True).size().items()}
     if a.esperado:
         conferir("quarentena", dict(sorted(obtido.items())), json.loads(a.esperado.read_text()))
     elif obtido:
