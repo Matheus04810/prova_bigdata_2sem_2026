@@ -90,3 +90,11 @@ A versão final e as mudanças estão na seção "Revisão final" abaixo.
 | 5 | Terraform e job Glue (execução local primeiro) |
 | 6 | Execução no Learner Lab (volume pequeno, depois completo), evidências e `destroy` |
 | 7 | Revisão do desenho, `USO_DE_IA.md` e entrega por PR |
+
+## Revisão final (o que mudou em relação ao planejado)
+
+- **Desenho de arquitetura:** `docs/img/arquitetura.png` (fonte editável em `arquitetura.mmd`, Mermaid) mostra local (container) e nuvem. Em relação ao
+  desenho inicial foram incluídos a `quarentena/` (rejeitados com motivo), o estágio `api` e as duas organizações físicas da tabela fato para a comparação no Athena.
+- **Streaming:** planejado com Kafka como alternativa; ficou Spark Structured Streaming com fonte de arquivos, porque a correção roda sem rede nem broker.
+- **Validação:** o SQL do modelo dimensional é testado em SQLite (`tests/test_modelo.py`), e a referência de resultados em escala vem de `scripts/estatisticas_escala.py`.
+- **Pendências que dependem da execução no Learner Lab:** medições do Glue, bytes escaneados no Athena e evidências 1 a 6 (ver `aws-lab/nuvem.md`).
