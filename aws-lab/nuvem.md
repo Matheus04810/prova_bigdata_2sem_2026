@@ -1,9 +1,8 @@
 # Nuvem (AWS Academy Learner Lab, `us-east-1`)
 
-> **Estado deste documento.** Código, Terraform e scripts estão prontos. As partes que
-> dependem de executar no Learner Lab (medições do Glue, bytes escaneados e tempos do Athena,
-> evidências 1 a 6) estão marcadas com **[PREENCHER]** e só podem ser completadas após a execução.
-> Nenhum número medido na AWS foi inventado aqui.
+> **Estado deste documento.** Execução feita no AWS Academy Learner Lab em 06/12/2026 (`us-east-1`), com
+> `terraform apply` e `destroy` concluídos. As medições abaixo são reais e vêm das saídas dos scripts
+> (prints em `evidencias/`). As estimativas de 1 TB por base são extrapolações declaradas.
 
 ## 0. O que foi preciso contornar no Learner Lab
 
@@ -34,8 +33,15 @@ terraform apply                                   # evidência 2
 cd ..
 
 # 2. dataset em escala -> raw/ (primeiro com volume pequeno, depois completo)
-./scripts/01_gerar_e_enviar.sh <bucket> 50000     # teste
-./scripts/01_gerar_e_enviar.sh <bucket>           # 5.000.000 eventos; evidência 3 (--summarize)
+# O gerador precisa de pandas/pyarrow, que estão no container (não no WSL). Volume pequeno primeiro:
+docker run --rm --memory=5g -v "$PWD":/app -w /app mercadofacil python gerar_dados.py --modo escala --seed 42 --volume 50000 --saida aws-lab/data/escala
+aws s3 cp aws-lab/data/escala s3://<bucket>/raw/ --recursive
+# Volume completo (5.000.000 eventos). Só os JSON/texto, que o job lê: o gerador completo com Parquet
+# estourou os 3,8 GiB de memória do WSL padrão (foi preciso .wslconfig com memory=6GB e swap=8GB).
+docker run --rm --memory=5g -v "$PWD":/app -w /app mercadofacil python gerar_dados.py --modo escala --seed 42 --saida aws-lab/data/escala --formatos events.jsonl products.json reviews.jsonl titles.txt
+aws s3 rm s3://<bucket>/raw/ --recursive           # remove os arquivos do teste pequeno
+aws s3 cp aws-lab/data/escala s3://<bucket>/raw/ --recursive --exclude "*.parquet"
+aws s3 ls s3://<bucket>/raw/ --recursive --human-readable --summarize   # evidência 3
 
 # 3. ETL (raw -> silver -> gold) e catálogo
 ./scripts/02_rodar_job.sh                         # evidência 4 (SUCCEEDED)
@@ -52,8 +58,9 @@ docker build -t mercadofacil .
 docker run --rm -v "$PWD":/app -w /app mercadofacil ./aws-lab/scripts/rodar_job_local.sh 20000
 ```
 
-Verificações de formatação/validação feitas sem a AWS: `terraform fmt -check`, `terraform validate` e `terraform plan` (este
-último pede credenciais). **[PREENCHER]** com a data em que foram rodados.
+Verificações sem a AWS, feitas em 05/12/2026 com a imagem `hashicorp/terraform:1.9` (Terraform 1.9.8, provider
+`aws` 5.31.0): `terraform fmt -check` sem diferenças, `terraform validate` com "The configuration is valid".
+O `terraform plan` (5 recursos a criar) e o `apply` foram feitos no Lab.
 
 ## 2. Custo e dimensionamento
 
@@ -64,8 +71,17 @@ Verificações de formatação/validação feitas sem a AWS: `terraform fmt -che
 - **2 workers** (o mínimo aceito para `G.1X`: 1 driver + 1 executor). Mais workers aumentam o custo em DPU-hora sem reduzir o tempo
   de um dataset desse tamanho. A 5 M linhas, o `groupBy`/`join` do job cabe em um executor de 16 GB.
 - Para 1 TB por base o cálculo muda (abaixo): ≈ 50 workers.
-- **Medição no Lab [PREENCHER]:** tempo de execução (`ExecutionTime`) e DPU-segundos do `02_rodar_job.sh`, para volume
-  pequeno e completo, com a mesma saída de `get-job-run`.
+- **Medições reais no Lab** (`G.1X`, 2 workers, saída de `get-job-run`):
+
+| Execução | Entrada (raw JSON) | `ExecutionTime` | DPU-segundos |
+|---|---|---:|---:|
+| Volume pequeno (50.000 eventos) | ≈ 8 MiB | 96 s | 192 |
+| Volume completo (5.000.000 eventos) | 805,7 MiB | 166 s | 332 |
+
+  A execução pequena mostra o custo fixo (partida do Spark e do job, ≈ 96 s). Os 70 s a mais (140 DPU-s) processaram ≈ 0,78 GiB,
+  ou seja, **≈ 20 GB por DPU-hora**. Essa é a vazão usada na extrapolação abaixo.
+- **Duas execuções foram necessárias:** a primeira terminou em `FAILED` com a mensagem `SystemExit: 0`: o Glue trata qualquer
+  `SystemExit` (mesmo com código 0) como falha. Corrigi o `etl_glue.py` para só levantar `SystemExit` com código diferente de zero.
 
 ### Custo de ponta a ponta para 1 TB em cada base (eventos, produtos, reviews e features)
 
@@ -79,37 +95,40 @@ Preços (região `us-east-1`):
 | Athena | US$ 5,00 por TB escaneado (mínimo de 10 MB por consulta) | [aws.amazon.com/athena/pricing](https://aws.amazon.com/athena/pricing/), consultado em 05/12/2026 (exemplos da página; região não explícita) |
 | S3 Standard | US$ 0,023 por GB-mês | valor de lista público **não confirmado nesta consulta** (a tabela da página não foi extraída); conferir em calculator.aws antes de usar |
 
-Premissas (todas ajustáveis; a medição real do Lab deve substituir a vazão):
+Premissas (a vazão e as proporções de armazenamento vêm das medições acima):
 
 1. 4 bases de 1 TB (1 TB = 1.024 GB). `features` é derivada de `events` e não é lida pelo job; o job lê 3 bases em JSON = 3.072 GB.
-2. **Vazão do Glue: 30 GB por DPU-hora** (leitura de JSON, validação, deduplicação e escrita em Parquet). **É uma premissa, não uma medição.** Para
-   calibrar, usar a medição da seção anterior descontando a partida do job, porque a execução pequena superestima o custo por GB.
+2. **Vazão do Glue: 20 GB por DPU-hora**, medida no Lab (seção anterior). Extrapolação linear, o que subestima o custo se o *shuffle* da
+   deduplicação crescer mais que linearmente com o volume.
 3. Frequência: reprocessamento completo semanal (4 por mês).
-4. Armazenamento: `raw` 4.096 GB; `silver` Parquet ≈ 25% do JSON = 768 GB; `gold` com as duas organizações da fato ≈ 307 GB cada = 614 GB; as outras tabelas gold são desprezíveis. Total 5.478 GB.
-5. Crawler: 4 execuções/mês, 2 DPU, 10 minutos cobrados por execução. Catálogo: abaixo da faixa grátis.
-6. Athena: 100 consultas/mês sobre a fato e 2.000 consultas pequenas nas tabelas gold (mínimo 10 MB). A consulta
-   lê as colunas `category` e `price` (≈ 20% dos bytes) e filtra `event_type = 'purchase'` (≈ 10% das linhas). No formato plano lê ≈ 30% dos bytes (inclui `event_type`).
+4. Armazenamento, com as proporções medidas sobre o JSON de `raw` (805,7 MiB): `silver` = 140,7 MiB (17,5%) e `gold` = 214,6 MiB (26,6%, já com as duas
+   organizações da fato). Para 3.072 GB de JSON: silver ≈ 536 GB, gold ≈ 818 GB, `raw` = 4.096 GB (4 bases). Total ≈ 5.451 GB.
+5. Crawler: 4 execuções/mês, 2 DPU, 10 minutos cobrados por execução (no Lab ele levou ≈ 5,5 min). Catálogo: abaixo da faixa grátis.
+6. Athena: 100 consultas/mês sobre a fato e 2.000 consultas pequenas nas tabelas gold (mínimo de 10 MB). Medido no Lab para a consulta de receita
+   (5 M linhas, 624 MiB de eventos): **27.192.157 B** no layout plano e **2.594.534 B** no particionado. Para 1 TB de eventos (×1.681): ≈ 45,7 GB e ≈ 4,36 GB por consulta.
 
 | Etapa | Conta | Custo mensal |
 |---|---|---:|
-| S3 (armazenamento) | 5.478 GB × US$ 0,023 | US$ 125,99 |
-| Glue ETL | 3.072 GB ÷ 30 GB/DPU-h = 102,4 DPU-h × US$ 0,44 = US$ 45,06 por execução × 4 | US$ 180,22 |
+| S3 (armazenamento) | 5.451 GB × US$ 0,023 | US$ 125,37 |
+| Glue ETL | 3.072 GB ÷ 20 GB/DPU-h = 153,6 DPU-h × US$ 0,44 = US$ 67,58 por execução × 4 | US$ 270,34 |
 | Glue Crawler | 4 × 2 DPU × (10/60 h) × US$ 0,44 | US$ 0,59 |
 | Data Catalog | dentro da faixa grátis | US$ 0,00 |
-| Athena, fato particionada | 100 × (307 GB × 10% × 20% = 6,1 GB) ≈ 0,6 TB × US$ 5 | US$ 3,00 |
+| Athena, fato particionada | 100 × 4,36 GB ≈ 0,43 TB × US$ 5 | US$ 2,18 |
 | Athena, tabelas gold | 2.000 × 10 MB ≈ 20 GB | US$ 0,10 |
-| **Total** | | **≈ US$ 310 por mês** |
+| **Total** | | **≈ US$ 399 por mês** |
 
-(Se a fato fosse consultada só no formato plano: 100 × 92,1 GB ≈ 9 TB, US$ 44,97 por mês, ou seja, 15 vezes mais caro.)
+(Se a fato fosse consultada só no formato plano: 100 × 45,7 GB ≈ 4,6 TB, US$ 22,86 por mês, ou seja, ≈ 10 vezes mais caro que o particionado.)
 
-**O que domina:** Glue (≈ 58%) e armazenamento (≈ 41%); Athena e catálogo são marginais *porque* a gold é pequena e a fato é particionada.
+**O que domina:** o Glue (≈ 68%) e o armazenamento (≈ 31%); Athena e catálogo são marginais *porque* a gold é pequena e a fato é particionada.
+O preço do S3 (US$ 0,023/GB-mês) é valor de lista **não confirmado** na consulta de 05/12/2026 (a tabela da página não foi extraída): conferir em calculator.aws.
 
 **O que mudaria para reduzir o custo:**
-(1) processamento **incremental** (só dados novos por dia) em vez de reprocessar tudo toda semana, o que corta o Glue na proporção do
-volume novo; (2) manter **uma só organização da fato** (a particionada) e não gravar `features` (derivável); (3) política de ciclo de vida do `raw`
-(arquivar ou mover para classe de armazenamento mais barata, verificando o preço atual); (4) compactar arquivos pequenos para reduzir requisições e tempo; (5) usar a
-classe de execução flexível do Glue para cargas sem urgência (verificar preço vigente). Para dimensionar o número de workers, com 102,4 DPU-h e meta de ≈ 2 h
-de execução, usar ≈ 51 workers `G.1X` (arredondando, 50 ⇒ 2,05 h), mesmo custo em DPU-hora e menor tempo.
+(1) processamento **incremental** (só dados novos por dia) em vez de reprocessar tudo toda semana, o que corta o Glue na proporção do volume novo;
+(2) manter **uma só organização da fato** (a particionada), o que remove ≈ 409 GB de gold, e não gravar `features` (derivável);
+(3) política de ciclo de vida do `raw` (arquivar ou mover para classe mais barata, verificando o preço atual); (4) compactar arquivos pequenos;
+(5) classe de execução flexível do Glue para cargas sem urgência (verificar preço vigente).
+**Workers para 1 TB por base:** com 153,6 DPU-h e meta de ≈ 2 h, usar ≈ 80 workers `G.1X` (80 ⇒ 1,92 h), mesmo custo em DPU-hora e menor tempo
+(sujeito aos limites de DPU da conta).
 
 ## 3. Organização física dos dados (Athena)
 
@@ -119,18 +138,20 @@ Mesma tabela lógica (`fato_eventos`: `event_id`, `user_id`, `product_id`, `cate
 |---|---|---|
 | Layout | Parquet sem partição | Parquet particionado por `event_type` (`event_type=view/`, `add_to_cart/`, `purchase/`) |
 | Consulta de teste | `SELECT category, ROUND(SUM(price),2) FROM <tabela> WHERE event_type='purchase' GROUP BY category` | idem |
-| Bytes escaneados | **[PREENCHER]** | **[PREENCHER]** |
-| Tempo de motor (ms) | **[PREENCHER]** | **[PREENCHER]** |
+| Bytes escaneados | **27.192.157** (≈ 25,9 MiB) | **2.594.534** (≈ 2,5 MiB) |
+| Tempo de motor (ms) | **932** | **895** |
+| Tempo total (ms) | **1.146** | **1.112** |
 
-`./scripts/03_crawler_e_athena.sh` imprime `DataScannedInBytes` e `EngineExecutionTimeInMillis` das duas consultas
-(prints para `evidencias/`).
+Medido em 06/12/2026 por `03_crawler_e_athena.sh` sobre 5.000.000 de eventos (prints em `evidencias/`). O particionado leu **10,5 vezes menos bytes**, e as
+duas consultas retornaram a mesma receita por categoria (`casa` 25.766.547,13; `eletronicos` 25.745.953,17; `esporte` 25.076.682,32; `livros` 25.315.759,77; `moda` 25.674.345,26),
+que coincide com a referência calculada de forma independente (`scripts/estatisticas_escala.py`).
 
-**Por que a diferença ocorre (a explicar com os números medidos):** no layout plano o Athena lê as colunas `event_type`, `price` e `category`
+**Por que a diferença ocorre:** no layout plano o Athena lê as colunas `event_type`, `price` e `category`
 de todos os arquivos e só então filtra as linhas; no particionado, o filtro `event_type = 'purchase'` vira *partition pruning*: só o
 diretório `event_type=purchase/` é listado e lido (≈ 10% das linhas, pois `purchase` pesa 1/10 nos dados), e a coluna de partição
 nem é lida dos arquivos. Em ambos o formato colunar já poupa as colunas não usadas. Como o Athena cobra por byte escaneado, o menor
-volume escaneado reduz custo e tempo. Em um volume pequeno a diferença de tempo pode ser invertida ou irrelevante
-(sobrecarga de planejamento e de listar partições maior que a leitura); por isso comparar também com o volume completo.
+volume escaneado reduz custo e tempo. Neste volume (≈ 26 MiB escaneados) o tempo quase não mudou (≈ 0,9 s de motor nos dois): o custo fixo de planejar a consulta domina. A diferença de bytes é a que
+se converte em custo, e ela cresce linearmente com o volume.
 Limitação: particionar por coluna de baixa cardinalidade (3 valores) rende pouco para consultas que não filtram `event_type`.
 
 ## 4. IAM de menor privilégio (descrição; nada é criado no Lab)
@@ -176,4 +197,4 @@ Não aplicado. Os serviços ativos em *AWS Details* do seu Lab não foram verifi
 
 ## 6. Evidências
 
-Ver `evidencias/LEIAME.md` (lista dos 6 prints necessários, com o comando de cada um).
+Prints 01 a 06 em `evidencias/` (ver `evidencias/LEIAME.md` para o comando de cada um).

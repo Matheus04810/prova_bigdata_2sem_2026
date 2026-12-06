@@ -7,10 +7,10 @@ amostra = 60 eventos / 10 produtos / 15 reviews; escala = 5.000.000 eventos (654
 
 ## Ambiente (Docker)
 - **Problema:** garantir que a correção, sem rede, rode com Python 3.10, JDK 17 e as bibliotecas fixadas.
-- **Escolha:** `python:3.10-slim` + `openjdk-17-jre-headless` + `procps`, e `pip install -r requirements.txt`; `JAVA_HOME` por link estável (`/usr/lib/jvm/java-17`) para funcionar em amd64 e arm64.
+- **Escolha:** `python:3.10-slim-bookworm` + `openjdk-17-jre-headless` + `procps`, e `pip install -r requirements.txt`; `JAVA_HOME` por link estável (`/usr/lib/jvm/java-17`) para funcionar em amd64 e arm64.
 - **Alternativas consideradas:** imagem oficial do Spark (traria Spark/Python próprios e versões diferentes do `requirements.txt`); JDK completo.
 - **Por que a escolha:** o `pyspark==3.5.1` do pip já traz o Spark, e só falta a JVM; a imagem slim reduz o tempo de build. O JRE basta para executar o Spark. `procps` porque os scripts do Spark chamam `ps`.
-- **Limitações e riscos:** o build exige rede (apt e pip); a imagem não foi construída no ambiente em que o código foi escrito (sem Docker daemon), então o primeiro `docker build` deve ser conferido.
+- **Limitações e riscos:** o build exige rede (apt e pip). A tag `python:3.10-slim` passou a apontar para o Debian *trixie*, que não tem o pacote `openjdk-17-jre-headless` (o `docker build` falhou com "has no installation candidate"); por isso a base foi fixada em `-bookworm`. Imagem construída e 23 testes passando dentro dela.
 - **O que mudaria:** com várias provas de Spark, uma imagem base própria com as dependências já instaladas.
 
 ## wordcount
@@ -140,7 +140,8 @@ amostra = 60 eventos / 10 produtos / 15 reviews; escala = 5.000.000 eventos (654
 - **Escolha:** Glue 4.0, `G.1X`, 2 workers (mínimo para o tipo).
 - **Alternativas consideradas:** `G.2X` ou 10 workers; Glue Python Shell.
 - **Por que a escolha:** o dado cabe com folga em um executor de 16 GB; mais DPUs elevam o custo sem encurtar a execução, que é dominada pela partida do job. O Python Shell não executa Spark.
-- **Limitações e riscos:** a deduplicação por janela sobre 5 M chaves pode gerar *spill* em disco em 1 executor; a medição de tempo real no Lab ainda precisa ser registrada (`nuvem.md`).
+- **Medido no Lab:** 5 M eventos (805,7 MiB de JSON) em 166 s e 332 DPU-segundos com 2 workers `G.1X` (50 mil eventos: 96 s e 192 DPU-s), ≈ 20 GB por DPU-hora; a execução é dominada pela partida do job.
+- **Limitações e riscos:** a deduplicação por janela sobre 5 M chaves pode gerar *spill* em disco em 1 executor (não observado nesta execução); a extrapolação para 1 TB assume escala linear.
 - **O que mudaria:** com 1 TB por base, ≈ 50 workers `G.1X` (cálculo em `nuvem.md`).
 
 ### Organização física dos dados comparada no Athena
@@ -148,5 +149,6 @@ amostra = 60 eventos / 10 produtos / 15 reviews; escala = 5.000.000 eventos (654
 - **Escolha:** a mesma tabela `fato_eventos` em Parquet plano e em Parquet particionado por `event_type`.
 - **Alternativas consideradas:** CSV contra Parquet; partição por data.
 - **Por que a escolha:** a consulta de receita filtra `event_type = 'purchase'`, ≈ 10% das linhas (500.338 de 5.000.000), então a poda de partição deve reduzir muito os bytes lidos; a coluna tem só 3 valores (poucas partições, sem explosão de arquivos pequenos).
-- **Limitações e riscos:** os resultados medidos ainda precisam ser coletados no Lab; a partição por coluna de baixa cardinalidade só ajuda consultas que filtram por ela.
+- **Medido no Lab (5 M linhas):** plano 27.192.157 B escaneados, particionado 2.594.534 B (10,5× menos); tempo de motor 932 ms contra 895 ms. A economia aparece nos bytes (custo), e não no tempo, neste volume.
+- **Limitações e riscos:** a partição por coluna de baixa cardinalidade só ajuda consultas que filtram por ela.
 - **O que mudaria:** com consultas por período, partição por data (`event_date`), e compactação para evitar arquivos pequenos.
