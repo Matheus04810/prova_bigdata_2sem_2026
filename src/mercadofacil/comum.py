@@ -56,6 +56,11 @@ def get_spark(nome: str = "mercadofacil"):
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
+    # Os workers Python do Spark precisam importar este pacote (funções dos RDDs).
+    src = str(Path(__file__).resolve().parents[1])
+    atual = os.environ.get("PYTHONPATH", "")
+    if src not in atual.split(os.pathsep):
+        os.environ["PYTHONPATH"] = src + (os.pathsep + atual if atual else "")
     from pyspark.sql import SparkSession
 
     spark = (
