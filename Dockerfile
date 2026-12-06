@@ -1,5 +1,5 @@
 # Ambiente da prova: Python 3.10 + JDK 17 + bibliotecas fixadas em requirements.txt
-FROM python:3.10-slim
+FROM python:3.10-slim-bookworm
 
 # JDK 17 (exigido pelo Spark) e procps (o Spark chama `ps`). Sem recomendados, para a imagem ficar enxuta.
 RUN apt-get update \
