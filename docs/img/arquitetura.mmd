@@ -1,0 +1,50 @@
+flowchart LR
+    GEN["gerar_dados.py<br/>seed 42"]
+
+    subgraph LOCAL["LOCAL - container Docker (Python 3.10, JDK 17)"]
+        direction LR
+        AM[("data/amostra<br/>60 eventos")]
+        subgraph EST["run.sh - 11 estagios"]
+            direction TB
+            WC["wordcount<br/>MapReduce"]
+            ST["stream<br/>Structured Streaming"]
+            NS["nosql<br/>documentos"]
+            RD["rdd<br/>Spark RDD"]
+            SQ["sql<br/>Spark SQL"]
+            ML["ml<br/>scikit-learn"]
+            NL["nlp<br/>lexico"]
+            DW["dw: top 5"] --> VZ["viz: pct_share"]
+            PL["pipeline<br/>resumo JSON"]
+        end
+        OUT[("saidas CSV/JSON")]
+        API["api HTTP<br/>ThreadingHTTPServer :8000"]
+        GR["graficos PNG<br/>docs/img"]
+    end
+
+    subgraph AWS["NUVEM - AWS Learner Lab (us-east-1), criada por Terraform"]
+        direction LR
+        RAW[("S3 raw/<br/>arquivos originais")]
+        GLUE["Glue Job 4.0<br/>PySpark, G.1X"]
+        SIL[("S3 silver/<br/>Parquet validado")]
+        QUA[("S3 quarentena/<br/>rejeitados + motivo")]
+        GOLD[("S3 gold/<br/>receita, funil, fato")]
+        CRW["Glue Crawler"]
+        CAT[("Glue Data Catalog")]
+        ATH["Athena<br/>consultas SQL"]
+        RAW --> GLUE
+        GLUE --> SIL
+        GLUE --> QUA
+        SIL --> GLUE
+        GLUE --> GOLD
+        GOLD --> CRW --> CAT --> ATH
+    end
+
+    GEN -->|"--modo amostra"| AM
+    GEN -->|"--modo escala 5M"| RAW
+    AM --> EST
+    EST --> OUT
+    OUT --> API
+    OUT --> GR
+    ATH --> USR["Analistas<br/>dashboards"]
+    API --> USR
+    GR --> USR
